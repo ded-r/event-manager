@@ -4,11 +4,10 @@ import auyesbay.dev.eventservice.config.JpaAuditingConfig;
 import auyesbay.dev.eventservice.domain.EventStatus;
 import auyesbay.dev.eventservice.entity.Event;
 import auyesbay.dev.eventservice.entity.Location;
+import auyesbay.dev.eventservice.specification.EventSpecifications;
 import org.hibernate.SessionFactory;
 import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -17,16 +16,17 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace.NONE;
 
 @DataJpaTest(properties = "spring.jpa.properties.hibernate.generate_statistics=true")
@@ -51,10 +51,14 @@ public class EventRepositoryTest {
     }
 
     private Location saveLocation(String name) {
+        return saveLocation(name, "City");
+    }
+
+    private Location saveLocation(String name, String city) {
         Location location = new Location();
         location.setName(name);
         location.setAddress("Address");
-        location.setCity("City");
+        location.setCity(city);
         location.setCountry("Country");
         location.setCapacity(100);
 
@@ -76,82 +80,6 @@ public class EventRepositoryTest {
         testEntityManager.persist(event);
 
         return event;
-    }
-
-    // Test 1
-    @Test
-    void findByStatusReturnsOnlyThatStatus() {
-        saveEvent(saveLocation("Location 1"), "Event1", BASE, EventStatus.DRAFT);
-        saveEvent(saveLocation("Location 2"), "Event2", BASE, EventStatus.DRAFT);
-        saveEvent(saveLocation("Location 3"), "Event3", BASE, EventStatus.PUBLISHED);
-        saveEvent(saveLocation("Location 4"), "Event4", BASE, EventStatus.PUBLISHED);
-        saveEvent(saveLocation("Location 5"), "Event5", BASE, EventStatus.CANCELLED);
-
-        testEntityManager.flush();
-        testEntityManager.clear();
-
-        Page<Event> foundEvents = eventRepository.findByStatus(EventStatus.PUBLISHED, PageRequest.of(0, 10));
-        assertThat(foundEvents.getContent()).extracting(Event::getTitle).containsExactlyInAnyOrder("Event3",
-                "Event4");
-        assertEquals(2, foundEvents.getTotalElements());
-    }
-
-    // Test 2
-    @Test
-    void findByStatusRespectsPaging() {
-        saveEvent(saveLocation("Location 1"), "Event1", BASE, EventStatus.DRAFT);
-        saveEvent(saveLocation("Location 2"), "Event2", BASE, EventStatus.DRAFT);
-        saveEvent(saveLocation("Location 3"), "Event3", BASE, EventStatus.DRAFT);
-        saveEvent(saveLocation("Location 4"), "Event4", BASE, EventStatus.DRAFT);
-        saveEvent(saveLocation("Location 5"), "Event5", BASE, EventStatus.DRAFT);
-
-        testEntityManager.flush();
-        testEntityManager.clear();
-
-        Page<Event> foundEvents = eventRepository.findByStatus(EventStatus.DRAFT, PageRequest.of(0, 2));
-
-        assertThat(foundEvents.getTotalElements()).isEqualTo(5);
-        assertThat(foundEvents.getContent().size()).isEqualTo(2);
-        assertThat(foundEvents.getTotalPages()).isEqualTo(3);
-    }
-
-    // Test 3
-    @Test
-    void findByLocationIdReturnsOnlyThatLocation() {
-        Location a = saveLocation("A");
-        Location b = saveLocation("B");
-        saveEvent(a, "A1", BASE, EventStatus.DRAFT);
-        saveEvent(a, "A2", BASE, EventStatus.DRAFT);
-        saveEvent(b, "B1", BASE, EventStatus.DRAFT);
-        saveEvent(b, "B2", BASE, EventStatus.DRAFT);
-        saveEvent(b, "B3", BASE, EventStatus.DRAFT);
-        testEntityManager.flush();
-        testEntityManager.clear();
-
-        Page<Event> found = eventRepository.findByLocationId(a.getId(), PageRequest.of(0, 10));
-
-        assertThat(found.getContent()).extracting(Event::getTitle)
-                .containsExactlyInAnyOrder("A1", "A2");
-        assertThat(eventRepository.findByLocationId(b.getId(), PageRequest.of(0, 10))
-                .getTotalElements()).isEqualTo(3);
-    }
-
-    // Test 4
-    @Test
-    void findByStartTimeBetweenIncludesBothEnds() {
-        Location l = saveLocation("L");
-        saveEvent(l, "E0", BASE, EventStatus.DRAFT);
-        saveEvent(l, "E1", BASE.plus(1, ChronoUnit.HOURS), EventStatus.DRAFT);
-        saveEvent(l, "E2", BASE.plus(2, ChronoUnit.HOURS), EventStatus.DRAFT);
-        saveEvent(l, "E3", BASE.plus(3, ChronoUnit.HOURS), EventStatus.DRAFT);
-        testEntityManager.flush();
-        testEntityManager.clear();
-
-        Page<Event> found = eventRepository.findByStartTimeBetween(
-                BASE.plus(1, ChronoUnit.HOURS), BASE.plus(2, ChronoUnit.HOURS), PageRequest.of(0, 10));
-
-        assertThat(found.getContent()).extracting(Event::getTitle)
-                .containsExactlyInAnyOrder("E1", "E2");
     }
 
     // Test 5
@@ -183,48 +111,164 @@ public class EventRepositoryTest {
         testEntityManager.clear();
     }
 
-    // Test 7
-    @ParameterizedTest
-    @ValueSource(ints = {10, 20})
-    void listQueryCountIsConstantWithEntityGraph(int n) {
-        seedEventsEachWithOwnLocation(n);
-        Statistics stats = statistics();
-        stats.clear();                                   // after the setup
-
-        Page<Event> page = eventRepository.findByStatus(EventStatus.DRAFT, PageRequest.of(0, 5));
-        page.getContent().forEach(e -> e.getLocation().getName());   // touch the lazy field
-
-        assertThat(stats.getPrepareStatementCount()).isEqualTo(2);   // page + count
-    }
-
     // Test 8: findAll is overridden with @EntityGraph, so it no longer causes N+1.
-    // (Before the override this exact test measured 7 statements: page + count + 5 locations.)
+    // Before the override this exact test measured 7 statements
     @Test
-    void findAllUsesEntityGraphToAvoidNPlusOne() {
+    void findAllWithSpecificationUsesEntityGraph() {
         seedEventsEachWithOwnLocation(10);
         Statistics stats = statistics();
         stats.clear();
 
-        Page<Event> page = eventRepository.findAll(PageRequest.of(0, 5));
+        Page<Event> page = eventRepository.findAll(
+                EventSpecifications.hasStatus(EventStatus.DRAFT), PageRequest.of(0, 5)
+        );
         page.getContent().forEach(e -> e.getLocation().getName());
 
         assertThat(stats.getPrepareStatementCount()).isEqualTo(2);   // page (with join) + count
     }
 
-    // Test 9
+    // ---- filters (EventSpecifications), tested against a real database ----
+
+    private static final Pageable ALL = PageRequest.of(0, 50);
+
+    private List<String> titles(Specification<Event> spec) {
+        return eventRepository.findAll(spec, ALL).getContent().stream().map(Event::getTitle).toList();
+    }
+
+    // Test 10: this is the test that proves filters combine (the old if-chain ignored all but the first)
     @Test
-    void findByStatusSortsWhenAsked() {
-        Location l = saveLocation("L");
-        saveEvent(l, "Late", BASE.plus(2, ChronoUnit.HOURS), EventStatus.DRAFT);
-        saveEvent(l, "Early", BASE, EventStatus.DRAFT);
-        saveEvent(l, "Mid", BASE.plus(1, ChronoUnit.HOURS), EventStatus.DRAFT);
+    void statusAndCityFiltersCombine() {
+        Location almaty = saveLocation("A", "Almaty");
+        Location astana = saveLocation("B", "Astana");
+        saveEvent(almaty, "published-almaty", BASE, EventStatus.PUBLISHED);
+        saveEvent(astana, "published-astana", BASE, EventStatus.PUBLISHED);
+        saveEvent(almaty, "draft-almaty", BASE, EventStatus.DRAFT);
+        saveEvent(astana, "draft-astana", BASE, EventStatus.DRAFT);
         testEntityManager.flush();
         testEntityManager.clear();
 
-        Page<Event> found = eventRepository.findByStatus(
-                EventStatus.DRAFT, PageRequest.of(0, 10, Sort.by("startTime")));
+        Specification<Event> spec = EventSpecifications.hasStatus(EventStatus.PUBLISHED)
+                .and(EventSpecifications.inCity("Almaty"));
 
-        assertThat(found.getContent()).extracting(Event::getTitle)
-                .containsExactly("Early", "Mid", "Late");
+        assertThat(titles(spec)).containsExactly("published-almaty");
+    }
+
+    // Test 11
+    @Test
+    void cityFilterIgnoresCase() {
+        saveEvent(saveLocation("A", "Almaty"), "in-almaty", BASE, EventStatus.DRAFT);
+        saveEvent(saveLocation("B", "Astana"), "in-astana", BASE, EventStatus.DRAFT);
+        testEntityManager.flush();
+        testEntityManager.clear();
+
+        assertThat(titles(EventSpecifications.inCity("almaty"))).containsExactly("in-almaty");
+        assertThat(titles(EventSpecifications.inCity("ALMATY"))).containsExactly("in-almaty");
+    }
+
+    // Test 12
+    @Test
+    void locationFilterReturnsOnlyThatLocation() {
+        Location a = saveLocation("A");
+        Location b = saveLocation("B");
+        saveEvent(a, "a1", BASE, EventStatus.DRAFT);
+        saveEvent(a, "a2", BASE, EventStatus.DRAFT);
+        saveEvent(b, "b1", BASE, EventStatus.DRAFT);
+        testEntityManager.flush();
+        testEntityManager.clear();
+
+        assertThat(titles(EventSpecifications.atLocation(a.getId()))).containsExactlyInAnyOrder("a1", "a2");
+    }
+
+    // Test 13: both ends are inclusive, and each bound works on its own
+    @Test
+    void timeRangeIsInclusiveAndAcceptsOpenEnds() {
+        Location l = saveLocation("L");
+        saveEvent(l, "e0", BASE, EventStatus.DRAFT);
+        saveEvent(l, "e1", BASE.plus(1, ChronoUnit.HOURS), EventStatus.DRAFT);
+        saveEvent(l, "e2", BASE.plus(2, ChronoUnit.HOURS), EventStatus.DRAFT);
+        saveEvent(l, "e3", BASE.plus(3, ChronoUnit.HOURS), EventStatus.DRAFT);
+        testEntityManager.flush();
+        testEntityManager.clear();
+
+        Instant plus1 = BASE.plus(1, ChronoUnit.HOURS);
+        Instant plus2 = BASE.plus(2, ChronoUnit.HOURS);
+
+        assertThat(titles(EventSpecifications.startsFrom(plus1).and(EventSpecifications.startsUntil(plus2))))
+                .containsExactlyInAnyOrder("e1", "e2");
+        assertThat(titles(EventSpecifications.startsFrom(plus1))).containsExactlyInAnyOrder("e1", "e2", "e3");
+        assertThat(titles(EventSpecifications.startsUntil(plus2))).containsExactlyInAnyOrder("e0", "e1", "e2");
+    }
+
+    // Test 14: a filter that is null restricts nothing
+    @Test
+    void nullFiltersReturnEverything() {
+        Location l = saveLocation("L");
+        saveEvent(l, "e0", BASE, EventStatus.DRAFT);
+        saveEvent(l, "e1", BASE, EventStatus.PUBLISHED);
+        testEntityManager.flush();
+        testEntityManager.clear();
+
+        Specification<Event> spec = EventSpecifications.hasStatus(null)
+                .and(EventSpecifications.inCity(null))
+                .and(EventSpecifications.atLocation(null))
+                .and(EventSpecifications.startsFrom(null))
+                .and(EventSpecifications.startsUntil(null));
+
+        assertThat(titles(spec)).containsExactlyInAnyOrder("e0", "e1");
+    }
+
+    // ---- capacity rule: is there an ACTIVE event at the location bigger than the new capacity? ----
+    // (saveEvent always creates events with maxParticipants = 100)
+
+    // Test 15
+    @Test
+    void activeLargerEventBlocksLoweringCapacity() {
+        Location l = saveLocation("L");
+        saveEvent(l, "published", BASE, EventStatus.PUBLISHED);
+        testEntityManager.flush();
+        testEntityManager.clear();
+
+        assertThat(eventRepository.existsByLocationIdAndStatusInAndMaxParticipantsGreaterThan(
+                l.getId(), EventStatus.ACTIVE_STATUSES, 50)).isTrue();
+    }
+
+    // Test 16: "greater than", not "greater or equal": an event of exactly the new capacity still fits
+    @Test
+    void eventExactlyAsBigAsNewCapacityDoesNotBlock() {
+        Location l = saveLocation("L");
+        saveEvent(l, "draft", BASE, EventStatus.DRAFT);
+        testEntityManager.flush();
+        testEntityManager.clear();
+
+        assertThat(eventRepository.existsByLocationIdAndStatusInAndMaxParticipantsGreaterThan(
+                l.getId(), EventStatus.ACTIVE_STATUSES, 100)).isFalse();
+        assertThat(eventRepository.existsByLocationIdAndStatusInAndMaxParticipantsGreaterThan(
+                l.getId(), EventStatus.ACTIVE_STATUSES, 99)).isTrue();
+    }
+
+    // Test 17: history does not block
+    @Test
+    void cancelledAndCompletedEventsDoNotBlockLoweringCapacity() {
+        Location l = saveLocation("L");
+        saveEvent(l, "cancelled", BASE, EventStatus.CANCELLED);
+        saveEvent(l, "completed", BASE, EventStatus.COMPLETED);
+        testEntityManager.flush();
+        testEntityManager.clear();
+
+        assertThat(eventRepository.existsByLocationIdAndStatusInAndMaxParticipantsGreaterThan(
+                l.getId(), EventStatus.ACTIVE_STATUSES, 50)).isFalse();
+    }
+
+    // Test 18: events of another location do not count
+    @Test
+    void activeEventOfAnotherLocationDoesNotBlock() {
+        Location mine = saveLocation("Mine");
+        Location other = saveLocation("Other");
+        saveEvent(other, "big", BASE, EventStatus.PUBLISHED);
+        testEntityManager.flush();
+        testEntityManager.clear();
+
+        assertThat(eventRepository.existsByLocationIdAndStatusInAndMaxParticipantsGreaterThan(
+                mine.getId(), EventStatus.ACTIVE_STATUSES, 50)).isFalse();
     }
 }

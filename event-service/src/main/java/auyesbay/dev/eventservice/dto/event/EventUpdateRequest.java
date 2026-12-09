@@ -26,6 +26,9 @@ public record EventUpdateRequest(
 
         @NotNull
         @Positive
-        Integer maxParticipants
+        Integer maxParticipants,
+
+        @NotNull
+        Long version
 ) implements EventStartEndTime {
 }

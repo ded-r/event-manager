@@ -132,7 +132,8 @@ public class EventMapperTest {
                 2L,
                 Instant.now().plus(5, ChronoUnit.HOURS),
                 Instant.now().plus(7, ChronoUnit.HOURS),
-                500
+                500,
+                5L
         );
 
         eventMapper.updateEntity(eventUpdateRequest, event);

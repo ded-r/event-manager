@@ -1,5 +1,6 @@
 package auyesbay.dev.eventservice.service;
 
+import auyesbay.dev.eventservice.domain.EventStatus;
 import auyesbay.dev.eventservice.dto.location.LocationCreateRequest;
 import auyesbay.dev.eventservice.dto.location.LocationResponse;
 import auyesbay.dev.eventservice.dto.location.LocationUpdateRequest;
@@ -12,6 +13,7 @@ import auyesbay.dev.eventservice.repository.EventRepository;
 import auyesbay.dev.eventservice.repository.LocationRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -60,6 +62,10 @@ public class LocationService {
                 () -> new ResourceNotFoundException("Location not found with id: " + id)
         );
 
+        if (!locationUpdateRequest.version().equals(location.getVersion())) {
+            throw new ObjectOptimisticLockingFailureException(Location.class, id);
+        }
+
         if (!(location.getName().equals(locationUpdateRequest.name()))
                 || !(location.getAddress().equals(locationUpdateRequest.address()))
         ) {
@@ -70,7 +76,16 @@ public class LocationService {
             }
         }
 
+        if (locationUpdateRequest.capacity() < location.getCapacity() &&
+                eventRepository.existsByLocationIdAndStatusInAndMaxParticipantsGreaterThan(
+                        id, EventStatus.ACTIVE_STATUSES, locationUpdateRequest.capacity()
+                )) {
+            throw new ConflictException("Active events at this location are larger than the new capacity");
+        }
+
         locationMapper.updateEntity(locationUpdateRequest, location);
+
+        locationRepository.flush();
 
         return locationMapper.toResponse(location);
     }

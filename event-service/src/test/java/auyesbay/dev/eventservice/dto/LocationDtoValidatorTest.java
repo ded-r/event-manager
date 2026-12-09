@@ -101,7 +101,8 @@ public class LocationDtoValidatorTest {
                 "Address",
                 "City",
                 "Country",
-                100
+                100,
+                1L
         );
 
         Set<ConstraintViolation<LocationUpdateRequest>> constraintViolations =
@@ -117,6 +118,25 @@ public class LocationDtoValidatorTest {
                 "Address",
                 "City",
                 "Country",
+                null,
+                1L
+        );
+
+        Set<ConstraintViolation<LocationUpdateRequest>> constraintViolations =
+                validator.validate(locationUpdateRequest);
+
+        assertThat(constraintViolations.size()).isOne();
+    }
+
+    // the client must send back the version it read (lost-update protection)
+    @Test
+    void testNullVersionIsRejected() {
+        LocationUpdateRequest locationUpdateRequest = new LocationUpdateRequest(
+                "Name",
+                "Address",
+                "City",
+                "Country",
+                100,
                 null
         );
 
@@ -124,5 +144,6 @@ public class LocationDtoValidatorTest {
                 validator.validate(locationUpdateRequest);
 
         assertThat(constraintViolations.size()).isOne();
+        assertThat(constraintViolations.iterator().next().getPropertyPath().toString()).isEqualTo("version");
     }
 }

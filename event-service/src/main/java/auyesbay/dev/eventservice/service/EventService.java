@@ -12,8 +12,11 @@ import auyesbay.dev.eventservice.exception.ResourceNotFoundException;
 import auyesbay.dev.eventservice.mapper.EventMapper;
 import auyesbay.dev.eventservice.repository.EventRepository;
 import auyesbay.dev.eventservice.repository.LocationRepository;
+import auyesbay.dev.eventservice.specification.EventSpecifications;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -59,20 +62,20 @@ public class EventService {
         return eventMapper.toResponse(event);
     }
 
-    public Page<EventResponse> list(EventStatus status, Long locationId, Instant from, Instant to, Pageable pageable) {
-        Page<Event> foundEvents = null;
+    public Page<EventResponse> list(EventStatus status, String city, Long locationId, Instant from, Instant to, Pageable pageable) {
+        String normalizedCity = (city == null || city.isBlank()) ? null : city.trim();
 
-        if (status != null) {
-            foundEvents = eventRepository.findByStatus(status, pageable);
-        } else if (locationId != null) {
-            foundEvents = eventRepository.findByLocationId(locationId, pageable);
-        } else if (from != null && to != null) {
-            foundEvents = eventRepository.findByStartTimeBetween(from, to, pageable);
-        } else {
-            foundEvents = eventRepository.findAll(pageable);
+        if (from != null && to != null && from.isAfter(to)) {
+            throw new BusinessRuleException("'from' must not be after 'to'");
         }
 
-        return foundEvents.map(eventMapper::toResponse);
+        Specification<Event> eventSpecification = EventSpecifications.hasStatus(status)
+                .and(EventSpecifications.inCity(normalizedCity))
+                .and(EventSpecifications.atLocation(locationId))
+                .and(EventSpecifications.startsFrom(from))
+                .and(EventSpecifications.startsUntil(to));
+
+        return eventRepository.findAll(eventSpecification, pageable).map(eventMapper::toResponse);
     }
 
     @Transactional
@@ -80,6 +83,10 @@ public class EventService {
         Event event = eventRepository.findById(id).orElseThrow(
                 () -> new ResourceNotFoundException("Event not found with id: " + id)
         );
+
+        if (!eventUpdateRequest.version().equals(event.getVersion())) {
+            throw new ObjectOptimisticLockingFailureException(Event.class, id);
+        }
 
         Location location = locationRepository.findById(eventUpdateRequest.locationId()).orElseThrow(() -> new ResourceNotFoundException("Location not found"));
 
@@ -91,18 +98,26 @@ public class EventService {
 
         eventMapper.updateEntity(eventUpdateRequest, event);
 
+        eventRepository.flush();
+
         return eventMapper.toResponse(event);
     }
 
     @Transactional
     public EventResponse changeStatus(Long id, EventStatus eventStatus) {
-        Event event = eventRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Event not found with id: " + id));
+        Event event = eventRepository.findById(id).orElseThrow(
+                () -> new ResourceNotFoundException("Event not found with id: " + id)
+        );
 
         if (event.getStatus().canTransitionTo(eventStatus)) {
             event.setStatus(eventStatus);
         } else {
-            throw new ConflictException("Cannot change status from " + event.getStatus() + " to " + eventStatus);
+            throw new ConflictException(
+                    "Cannot change status from " + event.getStatus() + " to " + eventStatus
+            );
         }
+
+        eventRepository.flush();
 
         return eventMapper.toResponse(event);
     }

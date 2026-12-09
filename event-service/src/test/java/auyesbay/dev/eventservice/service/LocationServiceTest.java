@@ -1,5 +1,6 @@
 package auyesbay.dev.eventservice.service;
 
+import auyesbay.dev.eventservice.domain.EventStatus;
 import auyesbay.dev.eventservice.dto.location.LocationCreateRequest;
 import auyesbay.dev.eventservice.dto.location.LocationResponse;
 import auyesbay.dev.eventservice.dto.location.LocationUpdateRequest;
@@ -21,6 +22,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
@@ -57,6 +59,7 @@ public class LocationServiceTest {
         location.setCountry("KZ");
         location.setCapacity(100);
         ReflectionTestUtils.setField(location, "id", id);
+        ReflectionTestUtils.setField(location, "version", 1L);
         return location;
     }
 
@@ -124,7 +127,7 @@ public class LocationServiceTest {
     @Test
     void updateChangesFieldsOfExistingLocation() {
         Location location = existingLocation(1L, "Old name", "Old address");
-        LocationUpdateRequest request = new LocationUpdateRequest("New name", "New address", "New city", "KG", 200);
+        LocationUpdateRequest request = new LocationUpdateRequest("New name", "New address", "New city", "KG", 200, 1L);
         when(locationRepository.findById(1L)).thenReturn(Optional.of(location));
         when(locationRepository.existsByNameAndAddress("New name", "New address")).thenReturn(false);
 
@@ -133,13 +136,15 @@ public class LocationServiceTest {
         assertThat(response.name()).isEqualTo("New name");
         assertThat(location.getAddress()).isEqualTo("New address");
         assertThat(location.getCapacity()).isEqualTo(200);
+        // flush before mapping, otherwise the response shows the old version / updatedAt
+        verify(locationRepository).flush();
     }
 
     // Test 6b: editing only the capacity must not be reported as a duplicate of itself
     @Test
     void updateAllowsUnchangedNameAndAddress() {
         Location location = existingLocation(1L, "Name", "Address");
-        LocationUpdateRequest request = new LocationUpdateRequest("Name", "Address", "City", "KZ", 200);
+        LocationUpdateRequest request = new LocationUpdateRequest("Name", "Address", "City", "KZ", 200, 1L);
         when(locationRepository.findById(1L)).thenReturn(Optional.of(location));
 
         LocationResponse response = locationService.update(1L, request);
@@ -152,7 +157,7 @@ public class LocationServiceTest {
     @Test
     void updateRejectsNameAndAddressOfAnotherLocation() {
         Location location = existingLocation(1L, "Old name", "Old address");
-        LocationUpdateRequest request = new LocationUpdateRequest("Taken", "Taken address", "City", "KZ", 100);
+        LocationUpdateRequest request = new LocationUpdateRequest("Taken", "Taken address", "City", "KZ", 100, 1L);
         when(locationRepository.findById(1L)).thenReturn(Optional.of(location));
         when(locationRepository.existsByNameAndAddress("Taken", "Taken address")).thenReturn(true);
 
@@ -165,11 +170,66 @@ public class LocationServiceTest {
     // Test 8
     @Test
     void updateThrowsWhenMissing() {
-        LocationUpdateRequest request = new LocationUpdateRequest("Name", "Address", "City", "KZ", 100);
+        LocationUpdateRequest request = new LocationUpdateRequest("Name", "Address", "City", "KZ", 100, 1L);
         when(locationRepository.findById(99L)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> locationService.update(99L, request))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    // Test 8b: a stale version is a 409 and nothing is changed
+    @Test
+    void updateRejectsStaleVersion() {
+        Location location = existingLocation(1L, "Name", "Address");
+        LocationUpdateRequest request = new LocationUpdateRequest("New name", "Address", "City", "KZ", 100, 0L);
+        when(locationRepository.findById(1L)).thenReturn(Optional.of(location));
+
+        assertThatThrownBy(() -> locationService.update(1L, request))
+                .isInstanceOf(ObjectOptimisticLockingFailureException.class);
+
+        assertThat(location.getName()).isEqualTo("Name");
+        verify(locationRepository, never()).flush();
+    }
+
+    // Test 8c: capacity rule, lowering below an active event is rejected
+    @Test
+    void updateRejectsCapacityBelowLargestActiveEvent() {
+        Location location = existingLocation(1L, "Name", "Address");
+        LocationUpdateRequest request = new LocationUpdateRequest("Name", "Address", "City", "KZ", 50, 1L);
+        when(locationRepository.findById(1L)).thenReturn(Optional.of(location));
+        when(eventRepository.existsByLocationIdAndStatusInAndMaxParticipantsGreaterThan(
+                1L, EventStatus.ACTIVE_STATUSES, 50)).thenReturn(true);
+
+        assertThatThrownBy(() -> locationService.update(1L, request))
+                .isInstanceOf(ConflictException.class);
+
+        assertThat(location.getCapacity()).isEqualTo(100);
+    }
+
+    // Test 8d: lowering is fine when no active event is larger
+    @Test
+    void updateAllowsLoweringCapacityWhenNoActiveEventIsLarger() {
+        Location location = existingLocation(1L, "Name", "Address");
+        LocationUpdateRequest request = new LocationUpdateRequest("Name", "Address", "City", "KZ", 50, 1L);
+        when(locationRepository.findById(1L)).thenReturn(Optional.of(location));
+        when(eventRepository.existsByLocationIdAndStatusInAndMaxParticipantsGreaterThan(
+                1L, EventStatus.ACTIVE_STATUSES, 50)).thenReturn(false);
+
+        locationService.update(1L, request);
+
+        assertThat(location.getCapacity()).isEqualTo(50);
+    }
+
+    // Test 8e: raising (or keeping) the capacity never needs the events query
+    @Test
+    void updateDoesNotQueryEventsWhenCapacityIsNotLowered() {
+        Location location = existingLocation(1L, "Name", "Address");
+        when(locationRepository.findById(1L)).thenReturn(Optional.of(location));
+
+        locationService.update(1L, new LocationUpdateRequest("Name", "Address", "City", "KZ", 100, 1L));
+        locationService.update(1L, new LocationUpdateRequest("Name", "Address", "City", "KZ", 300, 1L));
+
+        verify(eventRepository, never()).existsByLocationIdAndStatusInAndMaxParticipantsGreaterThan(any(), any(), any());
     }
 
     // Test 9

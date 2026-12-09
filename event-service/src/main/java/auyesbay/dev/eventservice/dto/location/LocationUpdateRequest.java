@@ -24,6 +24,9 @@ public record LocationUpdateRequest(
 
         @NotNull(message = "Capacity cannot be null")
         @Positive(message = "Capacity must be greater than zero")
-        Integer capacity
+        Integer capacity,
+
+        @NotNull
+        Long version
 ) {
 }

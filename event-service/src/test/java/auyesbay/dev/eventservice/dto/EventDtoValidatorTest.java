@@ -223,7 +223,8 @@ public class EventDtoValidatorTest {
                 1L,
                 Instant.now().plus(5, ChronoUnit.HOURS),
                 Instant.now().plus(7, ChronoUnit.HOURS),
-                100
+                100,
+                1L
         );
 
         Set<ConstraintViolation<EventUpdateRequest>> constraintViolations =
@@ -241,7 +242,8 @@ public class EventDtoValidatorTest {
                 1L,
                 Instant.now().minus(5, ChronoUnit.HOURS),
                 Instant.now().plus(7, ChronoUnit.HOURS),
-                100
+                100,
+                1L
         );
 
         Set<ConstraintViolation<EventUpdateRequest>> constraintViolations =
@@ -259,7 +261,8 @@ public class EventDtoValidatorTest {
                 1L,
                 Instant.now().plus(5, ChronoUnit.HOURS),
                 Instant.now().plus(4, ChronoUnit.HOURS),
-                100
+                100,
+                1L
         );
 
         Set<ConstraintViolation<EventUpdateRequest>> constraintViolations =
@@ -267,5 +270,25 @@ public class EventDtoValidatorTest {
 
         assertThat(constraintViolations).extracting(ConstraintViolation::getMessage)
                 .containsExactly("Start date must be before end date");
+    }
+
+    // Test 13: the client must send back the version it read (lost-update protection)
+    @Test
+    void testNullVersionIsRejected() {
+        EventUpdateRequest eventUpdateRequest = new EventUpdateRequest(
+                "Title",
+                "Description",
+                1L,
+                Instant.now().plus(5, ChronoUnit.HOURS),
+                Instant.now().plus(7, ChronoUnit.HOURS),
+                100,
+                null
+        );
+
+        Set<ConstraintViolation<EventUpdateRequest>> constraintViolations =
+                validator.validate(eventUpdateRequest);
+
+        assertThat(constraintViolations).extracting(v -> v.getPropertyPath().toString())
+                .containsExactly("version");
     }
 }

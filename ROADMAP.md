@@ -10,10 +10,7 @@ Conventions used below:
 
 ### Spring Boot 4.1.x notes (this project is on Boot 4, not 3.3.5)
 Where a step below says "Boot 3 style", check the Boot 4 equivalent first — verify against the Boot 4 migration guide and the release notes, not memory:
-- **Modular starters / test starters**: you already use `spring-boot-starter-webmvc`, `spring-boot-starter-data-jpa-test`, `spring-boot-starter-liquibase-test` etc. Each feature has its own `-test` starter; add the matching one when you add a feature (e.g. security, kafka, redis).
-- **Test annotation packages moved** (`@DataJpaTest`, `@WebMvcTest`, `@AutoConfigureMockMvc` live in new per-module packages). Let the IDE import them; don't copy imports from Boot 3 tutorials.
 - **Jackson 3** (`tools.jackson.*` packages) is the default; many Boot 3 blog snippets for `ObjectMapper`, serializers (Redis, Kafka JSON) and JWT libraries won't compile as-is. Search: `spring boot 4 jackson 3 migration`.
-- **Testcontainers**: `@ServiceConnection` still applies, but check the Testcontainers version Boot 4 manages (artifact names changed in 2.x).
 - **Spring Security 7, Spring Kafka 4, Spring Data Redis 4** arrive in Iterations 2/4/5 — read each migration note before the iteration starts.
 - **Hibernate 7** under JPA 3.2: re-check any HQL/`@Lock` hints you copy from older material.
 - **SpringDoc 3.x** is the Boot 4 line (your pom has 3.2.0); Swagger UI path is still `/swagger-ui.html`.
@@ -36,7 +33,7 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 - [ ] **Step 1.3: Create parent `pom.xml`** (packaging `pom`, Spring Boot 3.3.5 parent, Java 21, `<modules>`: `event-service`, `notification-service`, dependency management for MapStruct 1.6.3, SpringDoc 2.6.0, `lombok-mapstruct-binding` 0.2.0).
   - ✅ Verify: `mvn -q validate` succeeds from root.
 
-- [ ] **Step 1.4: Create `event-service` module** pom with: `web`, `data-jpa`, `validation`, `liquibase-core`, `postgresql`, `lombok`, `mapstruct` (+ processor, annotation-processor ordering with Lombok), `springdoc-openapi-starter-webmvc-ui`, `spring-boot-starter-test`, Testcontainers (`postgresql`, `junit-jupiter`). Add `EventServiceApplication`.
+- [ ] **Step 1.4: Create `event-service` module** pom with: `web`, `data-jpa`, `validation`, `liquibase-core`, `postgresql`, `lombok`, `mapstruct` (+ processor, annotation-processor ordering with Lombok), `springdoc-openapi-starter-webmvc-ui`, Add `EventServiceApplication`.
   - Keep `notification-service` as an empty placeholder module only (pom + no code) **or** comment it out of `<modules>` until Iteration 4 (your call; do not add source files).
   - ✅ Verify: `mvn clean compile -pl event-service`.
 
@@ -60,18 +57,18 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
   - ✅ Verify: `psql ... -c '\d events'`; try violating each constraint manually with `INSERT` and confirm Postgres rejects it.
 
 - [ ] **Step 1.9: Changeset `003-create-indexes`**: `idx_events_location_id (location_id)`, `idx_events_status_start_time (status, start_time)`, `idx_locations_city (city)`. Rollback = `dropIndex`.
-  - ✅ Verify: `psql ... -c '\di'`; `EXPLAIN SELECT * FROM events WHERE status='PUBLISHED' ORDER BY start_time LIMIT 20;` (with test data) uses the index.
+  - ✅ Verify: `psql ... -c '\di'`; `EXPLAIN SELECT * FROM events WHERE status='PUBLISHED' ORDER BY start_time LIMIT 20;` (with sample data) uses the index.
 
 ### Phase 1C — Domain Model
 
 - [ ] **Step 1.10: Enum `EventStatus`** (`DRAFT, PUBLISHED, CANCELLED, COMPLETED`) in `...domain`. Decide and document allowed transitions (e.g., `DRAFT→PUBLISHED→COMPLETED`, `*→CANCELLED` except `COMPLETED`).
-  - ✅ Verify: unit test `EventStatusTest` covering allowed/forbidden transitions: `mvn test -pl event-service -Dtest=EventStatusTest`.
+  - ✅ Verify: walk the allowed and forbidden transitions by hand (via the status endpoint once it exists) and confirm forbidden ones are rejected.
 
 - [ ] **Step 1.11: JPA Entity `Location`** (`@Entity @Table(name="locations")`) with fields matching 1.7, `@Version`, auditing timestamps. Equality based on id (see theory).
   - ✅ Verify: app boots with `ddl-auto=validate` (schema/entity mismatch fails fast).
 
 - [ ] **Step 1.12: JPA Entity `Event`** (`@Table(name="events")`) with `@ManyToOne(fetch = LAZY) Location location`, `@Enumerated(EnumType.STRING) EventStatus status`, `@Version`, auditing timestamps.
-  - ✅ Verify: app boots with `validate`; `@DataJpaTest` + Testcontainers persists and reloads an `Event`.
+  - ✅ Verify: app boots with `validate`; insert an `Event` through the app (or psql) and read it back with its location.
 
 > 💡 **Deep Dive & Theory — Lombok `@Data` on JPA entities**
 > - **Concept**: `@Data` generates `equals/hashCode/toString` over **all** fields. On entities this breaks: (1) `hashCode` changes when the generated `id` is assigned after `persist` → entity "disappears" from `HashSet`s; (2) `toString`/`hashCode` touching a LAZY association triggers extra queries or `LazyInitializationException`; (3) bidirectional relations cause `StackOverflowError`; (4) Hibernate proxies are subclasses, so `getClass()`-based `equals` fails.
@@ -87,29 +84,29 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 ### Phase 1D — DTOs & Mappers
 
 - [ ] **Step 1.13: Location DTOs**: `LocationCreateRequest`, `LocationUpdateRequest`, `LocationResponse` (records). Validation: `@NotBlank` + `@Size` on text, `@Positive` on `capacity`.
-  - ✅ Verify: unit test with `Validator` for each constraint.
+  - ✅ Verify: send an invalid payload for each constraint once the controller exists and confirm a 400.
 
 - [ ] **Step 1.14: Event DTOs**: `EventCreateRequest` (`title`, `description`, `locationId` `@NotNull`, `startTime` `@NotNull @Future`, `endTime` `@NotNull`, `maxParticipants` `@NotNull @Positive`), `EventUpdateRequest`, `EventResponse` (embeds `LocationResponse` or `locationId` — decide), plus a class-level validator for `endTime > startTime` (custom annotation `@ValidTimeRange`).
-  - ✅ Verify: `mvn test -pl event-service -Dtest=EventDtoValidationTest`.
+  - ✅ Verify: POST an event with `endTime <= startTime` and a past `startTime` → 400 naming each field.
 
 - [ ] **Step 1.15: MapStruct mappers** `LocationMapper`, `EventMapper` (`componentModel = "spring"`; ignore `id`, `version`, timestamps on create; `@MappingTarget` for update; `unmappedTargetPolicy = ERROR`).
-  - ✅ Verify: `mvn clean compile -pl event-service` generates `*MapperImpl` in `target/generated-sources`; mapper unit tests pass.
+  - ✅ Verify: `mvn clean compile -pl event-service` generates `*MapperImpl` in `target/generated-sources`.
 
 ### Phase 1E — Repositories & Services
 
 - [ ] **Step 1.16: Repositories** `LocationRepository`, `EventRepository` (Spring Data JPA). Add `Page<Event> findByStatus(...)` and a query that `JOIN FETCH`es `location` (or `@EntityGraph`) for list endpoints.
-  - ✅ Verify: `@DataJpaTest` with Testcontainers; assert query count (enable `hibernate.generate_statistics` or use `datasource-proxy`) is constant regardless of page size.
+  - ✅ Verify: enable `hibernate.generate_statistics` (or `datasource-proxy`) and check in the log that a list call issues the same number of statements for page size 5 and 50.
 
 > 💡 **Deep Dive & Theory — N+1 queries**
 > - **Concept**: loading N events then touching `event.getLocation()` fires N extra selects. Fix with `JOIN FETCH`/`@EntityGraph`, or a DTO projection selecting only needed columns.
 > - **Pitfalls**: `JOIN FETCH` + `Pageable` on collections → in-memory pagination (`HHH000104`); here `@ManyToOne` is safe. `EAGER` is not a fix (it just hides N+1 and applies everywhere).
-> - **Search**: `HHH000104 firstResult maxResults in memory`, `EntityGraph vs join fetch`, `hibernate statistics query count test`.
+> - **Search**: `HHH000104 firstResult maxResults in memory`, `EntityGraph vs join fetch`, `hibernate statistics query count`.
 
 - [ ] **Step 1.17: `LocationService`** (`@Transactional` at class level with `readOnly = true` on reads): `create`, `getById`, `list(Pageable)`, `update`, `delete`. Throw `ResourceNotFoundException`, `DuplicateResourceException`, `BusinessRuleException` (location in use).
-  - ✅ Verify: unit tests (Mockito) for happy path + not found + duplicate.
+  - ✅ Verify: call create / get / update / delete through the API: happy path, not found (404), duplicate (409), delete of a used location (409).
 
 - [ ] **Step 1.18: `EventService`**: `create`, `getById`, `list(Pageable, optional status/city/from/to filters)`, `update`, `changeStatus`, `delete`. Enforce the capacity rule decided in 1.0 and status transitions. Keep transactions short and free of external calls.
-  - ✅ Verify: `mvn test -pl event-service -Dtest=EventServiceTest`.
+  - ✅ Verify: through the API: create → publish → illegal transition → 409; capacity above the location's → 400; delete non-draft → 409.
 
 ### Phase 1F — REST API & Error Handling
 
@@ -125,15 +122,7 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 - [ ] **Step 1.22: Configure SpringDoc** (title, version, tags per controller, `@Operation`/`@ApiResponse` on endpoints).
   - ✅ Verify: open `http://localhost:8080/swagger-ui.html` and execute each endpoint.
 
-### Phase 1G — Tests & Iteration DoD
-
-- [ ] **Step 1.23: Integration tests** with `@SpringBootTest` + Testcontainers PostgreSQL (`@ServiceConnection`): full CRUD flow, pagination/sorting, constraint violation → 409, validation → 400.
-  - ✅ Verify: `mvn clean test -pl event-service` is green.
-
-- [ ] **Step 1.24: Migration test**: boot against empty DB, assert `databasechangelog` row count, and that Hibernate `validate` passes.
-  - ✅ Verify: included in `mvn clean test -pl event-service`.
-
-- [ ] **Step 1.25 (Iteration 1 DoD)**: `docker compose down -v && docker compose up -d && mvn clean test -pl event-service && mvn spring-boot:run -pl event-service` — then manually walk the Swagger flow: create location → create event → list → update → cancel → delete.
+- [ ] **Step 1.25 (Iteration 1 DoD)**: `docker compose down -v && docker compose up -d && mvn spring-boot:run -pl event-service` — then manually walk the Swagger flow: create location → create event → list → update → cancel → delete.
 
 ---
 
@@ -154,18 +143,18 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
   - ✅ Verify: app boots with `ddl-auto=validate`.
 
 - [ ] **Step 2.5: `UserRepository`** (`Optional<User> findByEmail(String)`, `existsByEmail`), `UserMapper`, DTOs `RegisterRequest` (`@Email`, password `@Size(min=8)`), `LoginRequest`, `AuthResponse`, `UserResponse`.
-  - ✅ Verify: `mvn test -pl event-service -Dtest=UserRepositoryTest`.
+  - ✅ Verify: register a user, then `psql ... -c "select email from users"` shows the lower-cased email.
 
 ### Phase 2B — Authentication
 
-- [ ] **Step 2.6: Add dependencies** `spring-boot-starter-security`, `jjwt-api/impl/jackson` (or `spring-security-oauth2-resource-server` — pick one and note why), `spring-security-test`.
+- [ ] **Step 2.6: Add dependencies** `spring-boot-starter-security`, `jjwt-api/impl/jackson` (or `spring-security-oauth2-resource-server` — pick one and note why).
   - ✅ Verify: `mvn clean compile -pl event-service`; all endpoints now return `401` (default secure).
 
 - [ ] **Step 2.7: `PasswordEncoder` bean (BCrypt, strength 10–12)**; `CustomUserDetailsService` loading by email.
-  - ✅ Verify: unit test: `encoder.matches(raw, hash)`; two encodings of the same password differ (salt).
+  - ✅ Verify: register the same password for two users → the two `password_hash` values in `users` differ (salt) and login works for both.
 
 - [ ] **Step 2.8: `JwtService`**: generate access token (TTL 15 min; claims `sub`=userId, `roles`, `iat`, `exp`, `jti`), validate signature + expiry, extract claims. Secret/key from env (`JWT_SECRET`), never committed.
-  - ✅ Verify: unit tests for valid, expired, tampered-signature, and wrong-algorithm (`alg=none`) tokens.
+  - ✅ Verify: call a protected endpoint with a valid token (200), an expired token, a tampered-signature token and an `alg=none` token (401 each).
 
 - [ ] **Step 2.9: Refresh tokens**: changeset `007-create-refresh-tokens` (`id`, `user_id` FK, `token_hash` UNIQUE, `expires_at`, `revoked` bool, `replaced_by`, `created_at`; index on `user_id`). Store only a **hash** of the token.
   - ✅ Verify: `\d refresh_tokens`.
@@ -208,13 +197,10 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
   - ✅ Verify: `USER` token → `POST /api/v1/events` = `403`; `ORGANIZER` A editing organizer B's event = `403`; `ADMIN` = `200`.
 
 - [ ] **Step 2.14: Set `organizer_id` from the authenticated principal**, never from the request body.
-  - ✅ Verify: creating an event with a spoofed `organizerId` in JSON is ignored (test asserts stored organizer = token subject).
+  - ✅ Verify: creating an event with a spoofed `organizerId` in JSON is ignored (the stored organizer equals the token subject).
 
 - [ ] **Step 2.15: Admin bootstrap**: seed an admin via changeset or a `CommandLineRunner` guarded by profile/env; `PATCH /api/v1/admin/users/{id}/roles` (ADMIN only).
   - ✅ Verify: admin promotes a user to `ORGANIZER`; the new token reflects the role.
-
-- [ ] **Step 2.16: Security tests** with `@SpringBootTest` + MockMvc + `spring-security-test`: matrix of (anonymous / USER / ORGANIZER / ADMIN) × (endpoints). Plus expired/tampered token tests, refresh rotation + reuse detection test.
-  - ✅ Verify: `mvn clean test -pl event-service`.
 
 - [ ] **Step 2.17 (Iteration 2 DoD)**: Swagger UI "Authorize" works with a Bearer token; full flow register → login → create event as ORGANIZER → refresh → logout.
 
@@ -243,17 +229,17 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 ### Phase 3B — Naive Version (Prove the Bug First)
 
 - [ ] **Step 3.5: Implement naive `RegistrationService.register`** — read count → check capacity → insert → increment, **no locking**.
-  - ✅ Verify: write `OverbookingRaceTest` (ExecutorService with 50 threads + `CountDownLatch` start gate, event capacity 10, Testcontainers). Run: assertion `confirmed <= 10` **fails**. Keep this test; it's your proof.
+  - ✅ Verify: fire 50 parallel registrations at an event with capacity 10 (e.g. `seq 50 | xargs -P50 -I{} curl ...` with 50 different users). `select count(*) from event_registrations` is **more than 10**; that is your proof.
 
 > 💡 **Deep Dive & Theory — The Overbooking Problem (race condition)**
 > - **Concept**: check-then-act is not atomic. Two transactions both read `registered=9`, both pass `9 < 10`, both insert → 11 registrations. Under Postgres default `READ COMMITTED`, neither sees the other's uncommitted insert.
-> - **Pitfalls**: a Java `synchronized` block/`ReentrantLock` only works in one JVM (fails with 2+ instances); `@Transactional` alone doesn't prevent it; checking capacity with `COUNT(*)` then inserting; unit tests with mocks never reveal this.
+> - **Pitfalls**: a Java `synchronized` block/`ReentrantLock` only works in one JVM (fails with 2+ instances); `@Transactional` alone doesn't prevent it; checking capacity with `COUNT(*)` then inserting; single-threaded manual checks never reveal this.
 > - **Search**: `check-then-act race condition database`, `postgres read committed lost update`, `overbooking problem inventory`, `isolation levels write skew`.
 
 ### Phase 3C — Locking Strategies (implement and compare)
 
 - [ ] **Step 3.6: Strategy A — Pessimistic**: `EventRepository.findByIdForUpdate(Long id)` with `@Lock(LockModeType.PESSIMISTIC_WRITE)` + `@QueryHints(@QueryHint(name="jakarta.persistence.lock.timeout", value="3000"))`; register inside one short transaction: lock event row → validate → insert registration → increment `registered_count`.
-  - ✅ Verify: rerun `OverbookingRaceTest` → passes; check SQL log contains `for no key update`/`for update`.
+  - ✅ Verify: repeat the 50-parallel-requests run → at most 10 registrations; check SQL log contains `for no key update`/`for update`.
 
 > 💡 **Deep Dive & Theory — Pessimistic Locking (`SELECT ... FOR UPDATE`)**
 > - **Concept**: the first transaction locks the event row; others block until commit/rollback, so check-then-act becomes serialized per event. Simple and correct, throughput limited per hot row.
@@ -261,7 +247,7 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 > - **Search**: `PESSIMISTIC_WRITE hibernate for update`, `FOR UPDATE SKIP LOCKED`, `postgres row locks FOR NO KEY UPDATE`, `deadlock detected postgres`, `spring transactional self invocation`.
 
 - [ ] **Step 3.7: Strategy B — Optimistic**: rely on `@Version` on `Event`; load event, check capacity, increment `registered_count`, save; catch `ObjectOptimisticLockingFailureException` and **retry** (bounded: 3–5 attempts with jitter) — retry must wrap the transaction from *outside* (separate bean / `@Retryable` on a non-transactional caller).
-  - ✅ Verify: rerun `OverbookingRaceTest` → passes; log shows retries; test with 50 threads / 10 seats and count `409`s vs retried successes.
+  - ✅ Verify: repeat the 50-parallel-requests run → at most 10 registrations; log shows retries; with 50 parallel requests / 10 seats, count `409`s vs retried successes.
 
 > 💡 **Deep Dive & Theory — Optimistic Locking (`@Version`)**
 > - **Concept**: `UPDATE events SET ..., version = version + 1 WHERE id = ? AND version = ?`; 0 rows updated → `OptimisticLockException`. No blocking, great under low contention; under high contention (a flash sale) most attempts fail and retry storms waste work.
@@ -269,16 +255,16 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 > - **Search**: `optimistic vs pessimistic locking when to use`, `spring retry optimistic locking`, `ObjectOptimisticLockingFailureException`, `atomic update where registered_count < max_participants`.
 
 - [ ] **Step 3.8: Strategy C (compare) — Atomic conditional UPDATE**: `UPDATE events SET registered_count = registered_count + 1 WHERE id = :id AND registered_count < max_participants` via `@Modifying @Query`; 0 rows → event full.
-  - ✅ Verify: same race test passes; compare p95 latency of A/B/C in a simple benchmark and record in `docs/concurrency-notes.md`.
+  - ✅ Verify: the same 50-parallel-requests run stays within capacity; compare p95 latency of A/B/C in a simple benchmark and record in `docs/concurrency-notes.md`.
 
-- [ ] **Step 3.9: Choose one strategy as default** (a `@ConfigurationProperties` flag or just delete the others), documenting the trade-off in `docs/concurrency-notes.md`. Keep the race test for the chosen one as a permanent regression test.
-  - ✅ Verify: `mvn test -pl event-service -Dtest=OverbookingRaceTest` green 10 times in a row (`for i in {1..10}; do mvn -q test -pl event-service -Dtest=OverbookingRaceTest || break; done`).
+- [ ] **Step 3.9: Choose one strategy as default** (a `@ConfigurationProperties` flag or just delete the others), documenting the trade-off in `docs/concurrency-notes.md`.
+  - ✅ Verify: repeat the 50-parallel-requests run 10 times in a row (reset the event between runs) → never more than 10 registrations.
 
 - [ ] **Step 3.10: Cancellation flow**: cancel registration → decrement counter atomically (same locking strategy), idempotent cancel (cancelling twice = same result), disallow cancel for `COMPLETED`/started events.
-  - ✅ Verify: race test: 50 concurrent cancels of the same registration → counter decremented exactly once.
+  - ✅ Verify: 50 concurrent cancels of the same registration → counter decremented exactly once.
 
 - [ ] **Step 3.11: Business rules**: only `PUBLISHED` events accept registration; no registration after `start_time`; organizers can't register for own event (decide); waitlist (optional stretch: `WAITLISTED` status + promotion on cancel).
-  - ✅ Verify: unit + integration tests per rule → `400/409` with ProblemDetail.
+  - ✅ Verify: try each rule by hand → `400/409` with ProblemDetail.
 
 ### Phase 3D — Idempotency
 
@@ -294,13 +280,10 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 > - **Pitfalls**: checking the key in code but not enforcing with a `UNIQUE` constraint (race between two identical requests); saving the key in a different transaction than the business write (crash between them); not hashing the payload (same key, different body); keys that never expire; using the key only in memory/cache.
 > - **Search**: `Stripe idempotency keys`, `idempotency key design postgres unique constraint`, `IETF Idempotency-Key header draft`, `exactly-once vs at-least-once`.
 
-- [ ] **Step 3.13: Concurrency stress on idempotency**: 20 parallel requests with the **same** key → exactly one registration and all responses identical.
-  - ✅ Verify: `IdempotencyRaceTest` green.
-
 - [ ] **Step 3.14: Observability for hot paths**: log lock wait time, retry counts; expose Micrometer counters `registration.success`, `registration.full`, `registration.conflict.retries` (Actuator `/actuator/metrics`).
   - ✅ Verify: `curl localhost:8080/actuator/metrics/registration.success`.
 
-- [ ] **Step 3.15 (Iteration 3 DoD)**: `mvn clean test -pl event-service` green incl. race tests; written comparison in `docs/concurrency-notes.md` (when would you pick each strategy? what breaks at 2 instances? what about sharded DBs?).
+- [ ] **Step 3.15 (Iteration 3 DoD)**: the parallel-request runs stay within capacity; written comparison in `docs/concurrency-notes.md` (when would you pick each strategy? what breaks at 2 instances? what about sharded DBs?).
 
 ---
 
@@ -332,27 +315,24 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 > - **Search**: `outbox pattern polling publisher skip locked`, `debezium outbox event router`, `kafka producer acks=all enable.idempotence`, `at-least-once delivery`.
 
 - [ ] **Step 4.4: Outbox write path**: in `EventService.create`, `RegistrationService.register`, and cancel flows, save the outbox row in the **same transaction**. Event payload DTOs: `EventCreatedMessage`, `EventRegisteredMessage`, `EventCancelledMessage` each with `messageId` (UUID), `occurredAt`, `eventId`, `userId`, `schemaVersion`.
-  - ✅ Verify: integration test: after `POST /events` → exactly one `NEW` outbox row; when the business tx rolls back → zero rows.
+  - ✅ Verify: after `POST /events` → exactly one `NEW` outbox row; when the business tx rolls back → zero rows.
 
 - [ ] **Step 4.5: Outbox relay** `OutboxPublisher` (`@Scheduled(fixedDelay=...)`): fetch batch via native query `FOR UPDATE SKIP LOCKED`, `kafkaTemplate.send(...)`, wait for ack, mark `SENT`; on failure increment `attempts`, backoff, mark `FAILED` after N. Producer config: `acks=all`, `enable.idempotence=true`, `JsonSerializer` with type headers disabled or a defined contract.
   - ✅ Verify: create an event, then `docker exec <kafka> kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic event.created --from-beginning --max-messages 1`.
 
-- [ ] **Step 4.6: Resilience test**: stop Kafka, create 5 events (API still returns 201), start Kafka → all 5 messages arrive.
-  - ✅ Verify: `docker compose stop kafka` → create events → `docker compose start kafka` → Kafka-UI shows 5 messages.
-
 - [ ] **Step 4.7: Outbox cleanup job**: delete `SENT` rows older than N days (batched).
-  - ✅ Verify: integration test with a clock override.
+  - ✅ Verify: insert an old `SENT` row, run the job and confirm the row is gone while recent rows stay.
 
 ### Phase 4C — notification-service
 
-- [ ] **Step 4.8: Module setup** `notification-service`: pom (`web`, `data-jpa`, `validation`, `liquibase-core`, `postgresql`, `spring-kafka`, `lombok`, `mapstruct`, `springdoc`, test deps), `application.yaml` → `notifications_db`, port `8081`, `ddl-auto: validate`.
+- [ ] **Step 4.8: Module setup** `notification-service`: pom (`web`, `data-jpa`, `validation`, `liquibase-core`, `postgresql`, `spring-kafka`, `lombok`, `mapstruct`, `springdoc`), `application.yaml` → `notifications_db`, port `8081`, `ddl-auto: validate`.
   - ✅ Verify: `mvn clean compile -pl notification-service`.
 
 - [ ] **Step 4.9: Liquibase**: master changelog; `001-create-notifications` (`id`, `user_id`, `type`, `title`, `body`, `payload` JSONB, `read` bool default false, `created_at`; index `(user_id, created_at DESC)`, index `(user_id) WHERE read=false`); `002-create-processed-messages` (`message_id` UUID PK, `consumer_group`, `processed_at`).
   - ✅ Verify: app boots; `\d notifications` / `\d processed_messages`.
 
 - [ ] **Step 4.10: Entities/Repos/Mappers**: `Notification`, `ProcessedMessage`, `NotificationType` enum (`EVENT_CREATED`, `EVENT_REGISTERED`, `EVENT_CANCELLED`), `NotificationRepository`, `ProcessedMessageRepository`.
-  - ✅ Verify: `@DataJpaTest`.
+  - ✅ Verify: app boots with `validate`; save and read back a `Notification` and a `ProcessedMessage` via psql.
 
 - [ ] **Step 4.11: `@KafkaListener`** consumers for 3 topics (`groupId=notification-service`), manual or batch-safe ack mode, deserialization with `ErrorHandlingDeserializer`, `ConsumerFactory` config (`auto.offset.reset=earliest`, `enable.auto.commit=false`).
   - ✅ Verify: event-service creates an event → a `notifications` row appears: `psql -d notifications_db -c 'select * from notifications;'`.
@@ -378,9 +358,6 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 
 - [ ] **Step 4.15: DLQ inspection tooling** (stretch): `scripts/replay-dlq.sh` or an admin endpoint to re-publish a DLT message.
   - ✅ Verify: replay a poison message after fixing the cause → notification created.
-
-- [ ] **Step 4.16: End-to-end test** (Testcontainers: Postgres ×2 + Kafka): register for an event via event-service → notification visible via notification-service.
-  - ✅ Verify: `mvn clean test` (root) green.
 
 - [ ] **Step 4.17 (Iteration 4 DoD)**: kill the consumer, produce 100 events, restart → all 100 processed once; kill the producer mid-relay → no lost/duplicated notifications; write `docs/messaging-notes.md` answering: *"What happens if the DB commit succeeds and the app dies before Kafka send?"*, *"What if the consumer processes but dies before committing the offset?"*
 
@@ -413,7 +390,7 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
   - ✅ Verify: warm 100 keys, `redis-cli --scan --pattern 'em:event:*' | xargs -I{} redis-cli ttl {}` shows varied TTLs.
 
 - [ ] **Step 5.6: Stampede protection** for hot keys: `@Cacheable(sync = true)` (single-JVM) and/or distributed lock (`SET lock:key NX PX 5000`) / request coalescing; consider caching negative results briefly (null object) against cache penetration.
-  - ✅ Verify: load test `hey -n 2000 -c 100 http://localhost:8080/api/v1/events/1` right after `redis-cli flushall` → DB query count for that event = 1 (check logs/metrics).
+  - ✅ Verify: load `hey -n 2000 -c 100 http://localhost:8080/api/v1/events/1` right after `redis-cli flushall` → DB query count for that event = 1 (check logs/metrics).
 
 > 💡 **Deep Dive & Theory — Cache Stampede / Thundering Herd**
 > - **Concept**: a hot key expires and hundreds of concurrent requests all miss and hit the DB simultaneously. Mitigations: **TTL jitter** (spread expirations), **single-flight/locking** (one loader, others wait), **stale-while-revalidate**/early refresh, and cache warming.
@@ -456,13 +433,13 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 - [ ] **Step 5.15: Observability**: Actuator (`health`, `metrics`, `prometheus`), Micrometer Prometheus registry, structured logs with correlation id (MDC `traceId`, propagated via Kafka headers), optional Prometheus + Grafana in compose.
   - ✅ Verify: `curl localhost:8080/actuator/prometheus | head`; a request's `traceId` appears in both services' logs.
 
-- [ ] **Step 5.16: Config hygiene**: Spring profiles (`local`, `docker`, `test`), no secrets in git, `JWT_SECRET` from env, connection pool sizing (HikariCP `maximum-pool-size`), Kafka/Redis timeouts.
+- [ ] **Step 5.16: Config hygiene**: Spring profiles (`local`, `docker`), no secrets in git, `JWT_SECRET` from env, connection pool sizing (HikariCP `maximum-pool-size`), Kafka/Redis timeouts.
   - ✅ Verify: `grep -rn "password" --include=*.yaml .` shows only env placeholders.
 
-- [ ] **Step 5.17: End-to-end smoke test script** `scripts/smoke.sh`: register → login → create location → create event → publish → second user registers → poll notifications → check unread-count = 1 → mark read → count = 0.
+- [ ] **Step 5.17: End-to-end smoke script** `scripts/smoke.sh`: register → login → create location → create event → publish → second user registers → poll notifications → check unread-count = 1 → mark read → count = 0.
   - ✅ Verify: `bash scripts/smoke.sh` exits `0`.
 
-- [ ] **Step 5.18: CI pipeline** (GitHub Actions): `mvn -B clean verify` with Testcontainers, cache `~/.m2`.
+- [ ] **Step 5.18: CI pipeline** (GitHub Actions): `mvn -B clean verify`, cache `~/.m2`.
   - ✅ Verify: green pipeline on a PR.
 
 - [ ] **Step 5.19 (Final DoD)**: README with architecture diagram, run instructions, API overview; `docs/` notes complete; you can answer from memory: overbooking prevention, outbox vs 2PC, consumer idempotency, cache stampede, Redis/DB drift.

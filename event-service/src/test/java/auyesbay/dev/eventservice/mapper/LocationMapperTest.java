@@ -107,7 +107,8 @@ public class LocationMapperTest {
                 "New address",
                 "New city",
                 "New country",
-                200
+                200,
+                5L
         );
 
         locationMapper.updateEntity(locationUpdateRequest, location);
