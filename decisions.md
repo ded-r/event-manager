@@ -166,3 +166,91 @@ Each decision: what we chose, why, and what to remember. If you change your mind
 - **Editing finished events.** `EventService.update` does not look at the status, so a `CANCELLED` or `COMPLETED` event can still be edited. Probable rule: only `DRAFT` and `PUBLISHED` events can be edited, otherwise `409`.
 - **Deleting events:** only `DRAFT` events can be deleted (`409` otherwise). Cancelling is the way to stop a published event.
 
+---
+---
+
+# Design Decisions (Iteration 2: Security & Access Control)
+
+---
+
+## 13. Users and roles
+
+**Choice:**
+- Table `users` (the name `user` is a reserved word in PostgreSQL). Columns: `id`, `email`, `password_hash`, `full_name`, `enabled`, `created_at`, `updated_at`, `version`. The id comes from a sequence `users_seq` with `incrementBy: 50`, like `locations_seq` (decision 1).
+- Roles live in a separate table `user_roles` with primary key `(user_id, role)`. A user can have **several** roles.
+- `role` is text with a named `CHECK IN ('USER','ORGANIZER','ADMIN')` (same reasoning as decision 5). In Java: an `enum Role` with `@Enumerated(EnumType.STRING)`, mapped as an `@ElementCollection`.
+- `user_roles.user_id` has `ON DELETE CASCADE`. Roles have no meaning without the user, so (unlike locations in decision 3) there is nothing to protect.
+
+**Email:**
+- Stored in lower case. We enforce this **twice**: the service lower-cases (and trims) the email before saving or looking it up, and the database has a named `CHECK (email = lower(email))` (`ck_users_email_lowercase`) next to the `UNIQUE` constraint `uq_users_email`.
+- Why both: the service makes the API friendly (`A@B.com` and `a@b.com` are the same person). The constraint protects us from plain SQL, migrations and future code that forgets to lower-case.
+
+**Password:**
+- Only a BCrypt hash is stored, in `password_hash` (`varchar(100)`, `NOT NULL`; a BCrypt hash is 60 characters). The raw password is never stored, logged or returned.
+- `RegisterRequest` limits the password to 8 to 72 characters. BCrypt only looks at the first 72 bytes, so a longer limit would give a false sense of security.
+- `User.toString()` must not contain the hash. No `@Data` on this entity.
+
+**Mass assignment:** `RegisterRequest` has **no** `roles` field. Everyone who registers gets `USER`. Roles change only through the admin endpoint (step 2.15).
+
+**Detail to remember:** the roles collection is lazy. Loading a user for authentication must fetch the roles in the same query (`@EntityGraph` on `findByEmail`), otherwise we get `LazyInitializationException` outside a transaction (`open-in-view` is off).
+
+---
+
+## 14. Organizer of an event: required from the start, old rows are deleted
+
+**Choice:** `events.organizer_id` is `BIGINT NOT NULL` with a foreign key to `users(id)` (`ON DELETE RESTRICT`, same as decision 3: a user who organizes events cannot be deleted by accident) and an index `idx_events_organizer_id`.
+
+It is added in **one new changeset** (`006`). That changeset first runs `DELETE FROM events`, then adds the column. We do not edit the old changesets (the rule in decision 8: a changeset that already ran is never edited).
+
+**Why we delete instead of backfilling:**
+- The only rows in `events` are test data from Iteration 1. Nothing is deployed anywhere.
+- The "correct" way (add the column as nullable, backfill with a system user, then add `NOT NULL` in a later changeset: expand and contract) costs two more changesets and a seed user that we would delete again.
+- Rolling back this changeset drops the column, but it cannot bring the deleted rows back. That is accepted, because the rows are worthless.
+
+**Consequences we accept:**
+- From this changeset until step 2.14 (the organizer is set from the logged-in user), `POST /api/v1/events` cannot work, because nothing can fill `organizer_id`. Check the Iteration 1 API by hand **before** this step.
+- Tests that save an `Event` fail until they give it an organizer. Fix them or delete them, one place per test class (the `saveEvent` / `event(...)` helpers).
+- `EventMapper` must ignore `organizer` on create and update. The client never sends it (step 2.14).
+
+**Remember:** this shortcut is only allowed because there is no real data. Once the system has real data, a `NOT NULL` column is always added with expand and contract.
+
+---
+
+## 15. Tokens: Spring Security OAuth2 Resource Server (Nimbus), not jjwt
+
+**Choice:** access tokens are JWTs. We **issue** them in our own `TokenService` with Spring's `JwtEncoder` (Nimbus). We **validate** them with Spring's OAuth2 Resource Server (`JwtDecoder`). We do not write our own JWT parser or our own `JwtAuthenticationFilter`.
+
+**Why:**
+- Spring checks signature, expiry and the algorithm on every request. A token with `alg=none` or a changed signature is rejected without code of ours.
+- It is built on Nimbus, not on jjwt. jjwt uses Jackson 2 and this project uses Jackson 3 (Boot 4), so jjwt is the riskier choice.
+- It is the standard way to secure a Spring service, so the skill transfers to real jobs.
+
+**Signing: RS256 (a key pair).**
+- `event-service` signs with the private key. A service that only needs to check tokens gets the public key.
+- Reason: in Iteration 4 `notification-service` must validate the same tokens (step 4.14). With a shared HS256 secret it could also *forge* tokens. With RS256 it can only verify.
+- The keys come from configuration (files or environment variables) and are **never committed**. A key pair for local use is generated with `openssl` and is in `.gitignore`.
+- If RS256 turns out to be too heavy for local work, HS256 with `JWT_SECRET` (at least 256 bits, from the environment) is the fallback. Only `TokenService` and the decoder bean change.
+
+**Token content and lifetime:**
+- Access token: 15 minutes. Claims: `sub` = user id, `roles`, `iat`, `exp`, `jti`. No personal data, because the payload is only base64.
+- The default authorities mapping reads the `scope` claim. We configure a `JwtAuthenticationConverter` that reads the `roles` claim and adds the prefix `ROLE_`, otherwise `hasRole('ORGANIZER')` never matches.
+- Refresh token: a long random string (not a JWT). Only its **hash** is stored in the database. It is used once: every refresh returns a new pair and revokes the old token. If an already used refresh token comes back, we assume it was stolen and revoke the whole family (step 2.9 and 2.10).
+- An access token cannot be revoked before it expires. That is the price of a stateless token, and the reason for the short lifetime.
+
+---
+
+## 16. Who may do what
+
+**Choice (the "decide" in step 2.12):**
+- Without a token: `POST /api/v1/auth/**` (register, login, refresh), `GET /api/v1/events/**`, `GET /api/v1/locations/**`, Swagger UI and `/v3/api-docs/**`. Reading the catalog is public.
+- Everything else needs a token.
+- Creating, changing and deleting locations and events needs `ORGANIZER` or `ADMIN`.
+- Changing or deleting an event additionally needs ownership: only the organizer of that event, or an `ADMIN`.
+- Roles are checked with `hasAnyRole(...)`. `ADMIN` does not automatically include `ORGANIZER`. If we want that later, we add a role hierarchy on purpose.
+
+**Stateless and CSRF:** no server-side session (`SessionCreationPolicy.STATELESS`). CSRF protection is turned off, because the browser does not send the token by itself: the client puts it into the `Authorization` header. This is only true as long as we never keep the token in a cookie. If we ever do, CSRF must be turned on again.
+
+**Errors from the security layer:** filters run before `@RestControllerAdvice`, so our handler never sees these errors. We give the security chain its own `AuthenticationEntryPoint` (`401`) and `AccessDeniedHandler` (`403`). Both return the same `ProblemDetail` format as decision 11.
+
+**Admin bootstrap:** the first admin is created by a runner that is only active when an environment variable is set (step 2.15). No default admin password is ever committed.
+

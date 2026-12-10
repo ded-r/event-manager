@@ -10,7 +10,7 @@ Conventions used below:
 
 ### Spring Boot 4.1.x notes (this project is on Boot 4, not 3.3.5)
 Where a step below says "Boot 3 style", check the Boot 4 equivalent first — verify against the Boot 4 migration guide and the release notes, not memory:
-- **Jackson 3** (`tools.jackson.*` packages) is the default; many Boot 3 blog snippets for `ObjectMapper`, serializers (Redis, Kafka JSON) and JWT libraries won't compile as-is. Search: `spring boot 4 jackson 3 migration`.
+- **Jackson 3** (`tools.jackson.*` packages) is the default; many Boot 3 blog snippets for `ObjectMapper`, serializers (Redis, Kafka JSON) and JWT libraries won't compile as-is (this is one reason we use Spring's OAuth2 Resource Server / Nimbus instead of jjwt, see decision 15 in `decisions.md`). Search: `spring boot 4 jackson 3 migration`.
 - **Spring Security 7, Spring Kafka 4, Spring Data Redis 4** arrive in Iterations 2/4/5 — read each migration note before the iteration starts.
 - **Hibernate 7** under JPA 3.2: re-check any HQL/`@Lock` hints you copy from older material.
 - **SpringDoc 3.x** is the Boot 4 line (your pom has 3.2.0); Swagger UI path is still `/swagger-ui.html`.
@@ -130,31 +130,31 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 
 ### Phase 2A — User Model
 
-- [ ] **Step 2.1: Changeset `004-create-users`**: `users` (`id`, `email` UNIQUE NOT NULL (store lower-cased), `password_hash` NOT NULL, `full_name`, `enabled` bool default true, `created_at`, `updated_at`, `version`). Index on `email` is implicit via UNIQUE.
-  - ✅ Verify: `psql ... -c '\d users'`.
+- [ ] **Step 2.1: Changeset `004-create-users`** (decision 13): `users` (`id` from sequence `users_seq` with `incrementBy: 50`, `email` NOT NULL with `uq_users_email` (the index comes with it) and a named `ck_users_email_lowercase` (`email = lower(email)`), `password_hash` `varchar(100)` NOT NULL, `full_name`, `enabled` bool default true, `created_at`, `updated_at`, `version`). Explicit `rollback` (dropTable + dropSequence). Add it to the master changelog.
+  - ✅ Verify: `psql ... -c '\d users'`; inserting an email with upper-case letters is rejected by the check.
 
-- [ ] **Step 2.2: Changeset `005-create-user-roles`**: `user_roles` (`user_id` FK, `role` VARCHAR + `CHECK IN ('USER','ORGANIZER','ADMIN')`, PK `(user_id, role)`).
-  - ✅ Verify: `\d user_roles`.
+- [ ] **Step 2.2: Changeset `005-create-user-roles.yaml`**: `user_roles` (`user_id` FK → `users` with `ON DELETE CASCADE`, `role` VARCHAR + named `CHECK IN ('USER','ORGANIZER','ADMIN')`, PK `(user_id, role)`). A user can have several roles. The PK already indexes lookups by `user_id`. Explicit `rollback`.
+  - ✅ Verify: `\d user_roles`; inserting the role `ROOT` is rejected; deleting a user removes its roles.
 
-- [ ] **Step 2.3: Changeset `006-add-events-organizer`**: `ALTER TABLE events ADD COLUMN organizer_id BIGINT` → backfill (create a seed system user or make nullable first) → `NOT NULL` + FK + index `idx_events_organizer_id`. Use the expand/contract approach in separate changesets.
-  - ✅ Verify: `\d events` shows FK + index; rollback + re-apply works.
+- [ ] **Step 2.3: Changeset `006-add-events-organizer`** (decision 14): one new changeset that first runs `DELETE FROM events` (only Iteration 1 test data exists), then adds `organizer_id BIGINT NOT NULL`, a FK → `users(id)` with `ON DELETE RESTRICT`, and the index `idx_events_organizer_id`. Rollback drops the column (the deleted rows do not come back). Never edit `002`. **Consequences:** until step 2.14 `POST /events` cannot work (nothing fills `organizer_id`), and any Iteration 1 test that saves an `Event` needs an organizer (fix it in the test's helper) or is deleted. Only allowed because there is no real data; later columns use expand/contract.
+  - ✅ Verify: `\d events` shows `organizer_id` NOT NULL, the FK and the index; `select count(*) from events` is `0`; rollback + re-apply works.
 
-- [ ] **Step 2.4: Entities** `User`, enum `Role` (`USER, ORGANIZER, ADMIN`), update `Event` with `@ManyToOne(LAZY) User organizer`.
-  - ✅ Verify: app boots with `ddl-auto=validate`.
+- [ ] **Step 2.4: Entities** `User`, enum `Role` (`USER, ORGANIZER, ADMIN`), update `Event` with `@ManyToOne(fetch = LAZY, optional = false) User organizer`. `User`: `@SequenceGenerator` matching `users_seq` (`allocationSize = 50`), `@Version`, auditing, id-based `equals` and constant `hashCode`, roles as `@ElementCollection` of `Role` (`@Enumerated(STRING)`, `@CollectionTable` → `user_roles`), **no password hash in `toString`** (no `@Data`). `EventMapper` must ignore `organizer` (never sent by the client).
+  - ✅ Verify: app boots with `ddl-auto=validate` (a mismatch with the three changesets fails fast).
 
-- [ ] **Step 2.5: `UserRepository`** (`Optional<User> findByEmail(String)`, `existsByEmail`), `UserMapper`, DTOs `RegisterRequest` (`@Email`, password `@Size(min=8)`), `LoginRequest`, `AuthResponse`, `UserResponse`.
-  - ✅ Verify: register a user, then `psql ... -c "select email from users"` shows the lower-cased email.
+- [ ] **Step 2.5: `UserRepository`** (`Optional<User> findByEmail(String)` with `@EntityGraph` on `roles` (no `LazyInitializationException` during login), `existsByEmail`), `UserMapper`, DTOs `RegisterRequest` (`@NotBlank @Email`, password `@Size(min=8, max=72)` because BCrypt ignores everything after 72 bytes, `fullName`; **no `roles` field**), `LoginRequest`, `AuthResponse`, `UserResponse` (**never the password hash**). The service trims and lower-cases emails before every save and lookup.
+  - ✅ Verify: after step 2.10, register `A@B.com` and `psql ... -c "select email from users"` shows `a@b.com`.
 
 ### Phase 2B — Authentication
 
-- [ ] **Step 2.6: Add dependencies** `spring-boot-starter-security`, `jjwt-api/impl/jackson` (or `spring-security-oauth2-resource-server` — pick one and note why).
+- [ ] **Step 2.6: Add dependencies** (decision 15): `spring-boot-starter-security` and `spring-boot-starter-oauth2-resource-server` (it brings `spring-security-oauth2-jose` with `JwtEncoder` and `JwtDecoder`; check the exact Boot 4.1 artifact name in the docs). No jjwt: it is built on Jackson 2 and this project uses Jackson 3.
   - ✅ Verify: `mvn clean compile -pl event-service`; all endpoints now return `401` (default secure).
 
 - [ ] **Step 2.7: `PasswordEncoder` bean (BCrypt, strength 10–12)**; `CustomUserDetailsService` loading by email.
   - ✅ Verify: register the same password for two users → the two `password_hash` values in `users` differ (salt) and login works for both.
 
-- [ ] **Step 2.8: `JwtService`**: generate access token (TTL 15 min; claims `sub`=userId, `roles`, `iat`, `exp`, `jti`), validate signature + expiry, extract claims. Secret/key from env (`JWT_SECRET`), never committed.
-  - ✅ Verify: call a protected endpoint with a valid token (200), an expired token, a tampered-signature token and an `alg=none` token (401 each).
+- [ ] **Step 2.8: `TokenService` + keys** (decision 15): issue the access token with Spring's `JwtEncoder` (RS256; TTL 15 min; claims `sub`=userId, `roles`, `iat`, `exp`, `jti`). Validation is done by a `JwtDecoder` bean built from the **public** key, so there is no custom parser. The key pair is generated with `openssl`, loaded from files or environment variables, kept out of git (`.gitignore`). Fallback if RS256 is too heavy locally: HS256 with `JWT_SECRET` (at least 256 bits, from the environment); only `TokenService` and the decoder bean change.
+  - ✅ Verify (needs 2.11 and 2.12): call a protected endpoint with a valid token (200), an expired token, a tampered-signature token and an `alg=none` token (401 each).
 
 - [ ] **Step 2.9: Refresh tokens**: changeset `007-create-refresh-tokens` (`id`, `user_id` FK, `token_hash` UNIQUE, `expires_at`, `revoked` bool, `replaced_by`, `created_at`; index on `user_id`). Store only a **hash** of the token.
   - ✅ Verify: `\d refresh_tokens`.
@@ -182,22 +182,22 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 
 ### Phase 2C — Filter Chain & RBAC
 
-- [ ] **Step 2.11: `JwtAuthenticationFilter extends OncePerRequestFilter`**: read header → validate → build `UsernamePasswordAuthenticationToken` with authorities `ROLE_*` → set `SecurityContextHolder`. On failure, don't set context and let the entry point return 401.
-  - ✅ Verify: `curl -i localhost:8080/api/v1/events -H 'Authorization: Bearer garbage'` → `401`.
+- [ ] **Step 2.11: Resource-server configuration instead of a custom filter** (decision 15): in the `SecurityFilterChain`, `oauth2ResourceServer(...)` with `jwt(...)` and a `JwtAuthenticationConverter` that reads the claim **`roles`** (`setAuthoritiesClaimName("roles")`) and adds the prefix **`ROLE_`** (`setAuthorityPrefix("ROLE_")`). By default Spring reads the `scope` claim, so without this `hasRole('ORGANIZER')` never matches. On a bad token the entry point returns 401.
+  - ✅ Verify: `curl -i localhost:8080/api/v1/events -H 'Authorization: Bearer garbage'` → `401`; a valid `ORGANIZER` token shows `ROLE_ORGANIZER` in the authorities (log it once at `DEBUG` or inspect in a throwaway endpoint).
 
-- [ ] **Step 2.12: `SecurityConfig` `SecurityFilterChain`**: stateless sessions, CSRF disabled (justify), permit `/api/v1/auth/**`, `/swagger-ui/**`, `/v3/api-docs/**`, `GET /api/v1/events/**` & `/locations/**` (or authenticated — decide), all else authenticated; register JWT filter **before** `UsernamePasswordAuthenticationFilter`; custom `AuthenticationEntryPoint` (401 ProblemDetail) and `AccessDeniedHandler` (403 ProblemDetail).
-  - ✅ Verify: unauthenticated `POST /api/v1/events` → `401`; authenticated `USER` → `403`.
+- [ ] **Step 2.12: `SecurityConfig` `SecurityFilterChain`** (decision 16): stateless sessions, CSRF disabled (justified in decision 16: the token travels in the `Authorization` header, never in a cookie), permit without a token `/api/v1/auth/**`, `/swagger-ui/**`, `/v3/api-docs/**`, `GET /api/v1/events/**` and `GET /api/v1/locations/**`; everything else authenticated. Custom `AuthenticationEntryPoint` (401 ProblemDetail) and `AccessDeniedHandler` (403 ProblemDetail), set both on `exceptionHandling` and on the resource server (`oauth2ResourceServer(...).authenticationEntryPoint(...)`), because the resource server uses its own default (an empty body with a `WWW-Authenticate` header).
+  - ✅ Verify: unauthenticated `POST /api/v1/events` → `401` with a ProblemDetail body; authenticated `USER` → `403`; `GET /api/v1/events` without a token → `200`.
 
 > 💡 **Deep Dive & Theory — Spring Security filter chain order**
-> - **Concept**: Security is a chain of servlet filters (`DelegatingFilterProxy` → `FilterChainProxy` → `SecurityFilterChain`). Order matters: `SecurityContextHolderFilter` → … → `UsernamePasswordAuthenticationFilter` → … → `ExceptionTranslationFilter` → `AuthorizationFilter`. Your JWT filter must run before authorization decisions and must populate the `SecurityContext`.
-> - **Pitfalls**: filter registered twice (as `@Component` *and* in the chain); exceptions thrown inside filters bypass `@RestControllerAdvice` (use entry point/handler); `permitAll` still runs your filter; `SecurityContext` is thread-bound (careful with `@Async`).
+> - **Concept**: Security is a chain of servlet filters (`DelegatingFilterProxy` → `FilterChainProxy` → `SecurityFilterChain`). Order matters: `SecurityContextHolderFilter` → … → `UsernamePasswordAuthenticationFilter` → … → `ExceptionTranslationFilter` → `AuthorizationFilter`. With the resource server, `BearerTokenAuthenticationFilter` does this job: it must run before authorization decisions and it populates the `SecurityContext`.
+> - **Pitfalls**: filter registered twice (as `@Component` *and* in the chain); exceptions thrown inside filters bypass `@RestControllerAdvice` (use entry point/handler); a bad token sent to a `permitAll` endpoint still gets `401`; `SecurityContext` is thread-bound (careful with `@Async`).
 > - **Search**: `spring security filter chain order debug`, `logging.level.org.springframework.security=TRACE`, `OncePerRequestFilter shouldNotFilter`, `ExceptionTranslationFilter`.
 
 - [ ] **Step 2.13: Method-level RBAC**: `@EnableMethodSecurity`; `@PreAuthorize("hasAnyRole('ORGANIZER','ADMIN')")` on create/update/delete event and location endpoints; ownership check — only the event's organizer or ADMIN can modify it (`@PreAuthorize("@eventSecurity.isOwner(#id, authentication)")`).
   - ✅ Verify: `USER` token → `POST /api/v1/events` = `403`; `ORGANIZER` A editing organizer B's event = `403`; `ADMIN` = `200`.
 
 - [ ] **Step 2.14: Set `organizer_id` from the authenticated principal**, never from the request body.
-  - ✅ Verify: creating an event with a spoofed `organizerId` in JSON is ignored (the stored organizer equals the token subject).
+  - ✅ Verify: creating an event with a spoofed `organizerId` in JSON is ignored (the stored organizer equals the token subject). From this step `POST /events` works again (see step 2.3).
 
 - [ ] **Step 2.15: Admin bootstrap**: seed an admin via changeset or a `CommandLineRunner` guarded by profile/env; `PATCH /api/v1/admin/users/{id}/roles` (ADMIN only).
   - ✅ Verify: admin promotes a user to `ORGANIZER`; the new token reflects the role.
@@ -353,7 +353,7 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 > - **Pitfalls**: blocking retries stall the whole partition (head-of-line blocking) — consider non-blocking `@RetryableTopic`; retrying non-retryable errors; DLQ with no alerting or replay tooling; losing original headers/key; infinite retry loops.
 > - **Search**: `spring kafka DefaultErrorHandler ExponentialBackOff`, `@RetryableTopic non-blocking retries`, `poison pill message kafka`, `DLQ replay strategy`.
 
-- [ ] **Step 4.14: REST API** — `GET /api/v1/notifications?page=&size=` (current user, newest first), `PATCH /api/v1/notifications/{id}/read`, `POST /api/v1/notifications/read-all`. **Auth**: validate the same JWT (shared secret/public key via config) with a lightweight resource-server filter; user id comes from the token.
+- [ ] **Step 4.14: REST API** — `GET /api/v1/notifications?page=&size=` (current user, newest first), `PATCH /api/v1/notifications/{id}/read`, `POST /api/v1/notifications/read-all`. **Auth**: validate the same JWT with OAuth2 Resource Server configuration and the **public key** from config (`notification-service` can verify tokens but never issue them, decision 15); user id comes from the token.
   - ✅ Verify: `curl -s localhost:8081/api/v1/notifications -H "Authorization: Bearer $TOKEN" | jq`.
 
 - [ ] **Step 4.15: DLQ inspection tooling** (stretch): `scripts/replay-dlq.sh` or an admin endpoint to re-publish a DLT message.
@@ -433,7 +433,7 @@ Where a step below says "Boot 3 style", check the Boot 4 equivalent first — ve
 - [ ] **Step 5.15: Observability**: Actuator (`health`, `metrics`, `prometheus`), Micrometer Prometheus registry, structured logs with correlation id (MDC `traceId`, propagated via Kafka headers), optional Prometheus + Grafana in compose.
   - ✅ Verify: `curl localhost:8080/actuator/prometheus | head`; a request's `traceId` appears in both services' logs.
 
-- [ ] **Step 5.16: Config hygiene**: Spring profiles (`local`, `docker`), no secrets in git, `JWT_SECRET` from env, connection pool sizing (HikariCP `maximum-pool-size`), Kafka/Redis timeouts.
+- [ ] **Step 5.16: Config hygiene**: Spring profiles (`local`, `docker`), no secrets in git, JWT private key from env/file (never in git), connection pool sizing (HikariCP `maximum-pool-size`), Kafka/Redis timeouts.
   - ✅ Verify: `grep -rn "password" --include=*.yaml .` shows only env placeholders.
 
 - [ ] **Step 5.17: End-to-end smoke script** `scripts/smoke.sh`: register → login → create location → create event → publish → second user registers → poll notifications → check unread-count = 1 → mark read → count = 0.
