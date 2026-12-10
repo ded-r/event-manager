@@ -13,11 +13,13 @@ import org.mapstruct.ReportingPolicy;
 public interface EventMapper {
     @Mapping(target = "location", ignore = true)
     @Mapping(target = "status", ignore = true)
+    @Mapping(target = "organizer", ignore = true)
     Event toEntity(EventCreateRequest request);
 
     EventResponse toResponse(Event event);
 
     @Mapping(target = "location", ignore = true)
     @Mapping(target = "status", ignore = true)
+    @Mapping(target = "organizer", ignore = true)
     void updateEntity(EventUpdateRequest request, @MappingTarget Event event);
 }

@@ -1,0 +1,66 @@
+databaseChangeLog:
+  - changeSet:
+      id: 004
+      author: Didar Auyesbay
+      changes:
+        - createTable:
+            tableName: users
+            columns:
+              - column:
+                  name: id
+                  type: bigint
+                  constraints:
+                    primaryKey: true
+              - column:
+                  name: email
+                  type: varchar(255)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: full_name
+                  type: varchar(255)
+              - column:
+                  name: enabled
+                  type: bool
+                  defaultValueBoolean: true
+                  constraints:
+                    nullable: false
+              - column:
+                  name: password_hash
+                  type: varchar(100)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: created_at
+                  type: timestamptz
+                  defaultValueComputed: now()
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: timestamptz
+                  defaultValueComputed: now()
+                  constraints:
+                    nullable: false
+              - column:
+                  name: version
+                  type: bigint
+                  defaultValueNumeric: 0
+                  constraints:
+                    nullable: false
+        - sql:
+            sql: ALTER TABLE users ADD CONSTRAINT ck_users_email_lowercase CHECK (email = lower(email));
+        - addUniqueConstraint:
+            constraintName: uq_users_email
+            tableName: users
+            columnNames: email
+        - createSequence:
+            sequenceName: users_seq
+            incrementBy: 50
+      rollback:
+        - dropTable:
+            tableName: users
+        - sql:
+            sql: ALTER TABLE users DROP CONSTRAINT ck_users_email_lowercase;
+        - dropSequence:
+            sequenceName: users_seq

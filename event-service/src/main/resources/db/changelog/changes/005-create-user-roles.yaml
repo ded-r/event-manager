@@ -1,0 +1,35 @@
+databaseChangeLog:
+  - changeSet:
+      id: 001
+      author: Didar Auyesbay
+      changes:
+        - createTable:
+            tableName: user_roles
+            columns:
+              - column:
+                  name: user_id
+                  type: bigint
+                  constraints:
+                    nullable: false
+              - column:
+                  name: role
+                  type: varchar(20)
+                  constraints:
+                    nullable: false
+        - addForeignKeyConstraint:
+            constraintName: fk_user_roles_users
+            baseTableName: user_roles
+            baseColumnNames: user_id
+            referencedTableName: users
+            referencedColumnNames: id
+            onDelete: cascade
+        - addPrimaryKey:
+            constraintName: pk_user_roles
+            tableName: user_roles
+            columnNames: user_id, role
+        - sql:
+            dbms: 'postgresql'
+            sql: alter table user_roles add constraint ck_user_roles_role check (role in ('USER', 'ORGANIZER', 'ADMIN'))
+      rollback:
+        - dropTable:
+            tableName: user_roles

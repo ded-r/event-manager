@@ -5,3 +5,9 @@ databaseChangeLog:
       file: db/changelog/changes/002-create-events.yaml
   - include:
       file: db/changelog/changes/003-create-indexes.yaml
+  - include:
+      file: db/changelog/changes/004-create-users.yaml
+  - include:
+      file: db/changelog/changes/005-create-user-roles.yaml
+  - include:
+      file: db/changelog/changes/006-add-events-organizer.yaml

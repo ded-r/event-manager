@@ -1,0 +1,35 @@
+databaseChangeLog:
+  - changeSet:
+      author: Didar Auyesbay
+      id: 006
+      changes:
+        - sql:
+            dbms: postgresql
+            sql: delete from events
+        - addColumn:
+            tableName: events
+            columns:
+              - column:
+                  name: organizer_id
+                  type: bigint
+                  constraints:
+                    nullable: false
+        - addForeignKeyConstraint:
+            constraintName: fk_events_users
+            baseTableName: events
+            baseColumnNames: organizer_id
+            referencedTableName: users
+            referencedColumnNames: id
+            onDelete: restrict
+        - createIndex:
+            indexName: idx_events_organizer_id
+            tableName: events
+            columns:
+              - column:
+                  name: organizer_id
+      rollback:
+        - dropColumn:
+            tableName: events
+            columns:
+              - column:
+                  name: organizer_id
